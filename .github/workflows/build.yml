@@ -30,11 +30,6 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.2'
-
       - name: Install Android SDK and NDK
         run: |
           sdkmanager --install \
@@ -42,14 +37,36 @@ jobs:
             "build-tools;34.0.0" \
             "ndk;30.0.16248370"
 
-      - name: Build APK
+      - name: Locate Android project
+        id: locate
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          FILE=$(find . -type f \( \
+            -name settings.gradle \
+            -o -name settings.gradle.kts \
+            \) -not -path '*/.gradle/*' | head -n 1)
+
+          if [ -z "$FILE" ]; then
+            echo "ERROR: settings.gradle not found"
+            exit 1
+          fi
+
+          DIR=$(dirname "$FILE")
+          echo "project_dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Android project: $DIR"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LTV-Pro-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
