@@ -12,11 +12,11 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Extract ZIP and Build APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Java 17
@@ -37,22 +37,55 @@ jobs:
             "build-tools;34.0.0" \
             "ndk;30.0.16248370"
 
-      - name: Locate Android project
-        id: locate
+      - name: Find and Extract Project ZIP
+        shell: bash
         run: |
-          FILE=$(find . -type f \( \
-            -name settings.gradle \
-            -o -name settings.gradle.kts \
-            \) -not -path '*/.gradle/*' | head -n 1)
+          set -e
 
-          if [ -z "$FILE" ]; then
-            echo "ERROR: settings.gradle not found"
+          ZIP=$(find . -maxdepth 3 -type f \
+            -name 'LTVPro_SpiderVPN_GitHub.zip' | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            ZIP=$(find . -maxdepth 3 -type f \
+              -iname '*.zip' | head -n 1)
+          fi
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: No ZIP file found in repository"
             exit 1
           fi
 
-          DIR=$(dirname "$FILE")
-          echo "project_dir=$DIR" >> "$GITHUB_OUTPUT"
-          echo "Android project: $DIR"
+          echo "ZIP found: $ZIP"
+
+          mkdir -p extracted
+          unzip -q "$ZIP" -d extracted
+
+          echo "Extracted files:"
+          find extracted -maxdepth 3 -type f | head -n 100
+
+      - name: Locate Android Project
+        id: locate
+        shell: bash
+        run: |
+          set -e
+
+          SETTINGS=$(find extracted -type f \
+            \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
+            -not -path '*/.gradle/*' | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle not found inside ZIP"
+            echo "The ZIP may not contain a complete Android project."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Android project found: $PROJECT_DIR"
+
+          ls -la "$PROJECT_DIR"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -68,5 +101,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LTV-Pro-APK
-          path: '**/build/outputs/apk/debug/*.apk'
+          path: extracted/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 14
