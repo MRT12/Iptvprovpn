@@ -1,4 +1,5 @@
-name: Build Android APK
+
+name: Build LTV Pro with Spider VPN
 
 on:
   workflow_dispatch:
@@ -12,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    name: Extract ZIP and Build APK
+    name: Extract, Compile VPN Core and Build APK
     runs-on: ubuntu-latest
 
     steps:
@@ -37,7 +38,12 @@ jobs:
             "build-tools;34.0.0" \
             "ndk;30.0.16248370"
 
-      - name: Find and Extract Project ZIP
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.2'
+
+      - name: Extract Project ZIP
         shell: bash
         run: |
           set -e
@@ -51,19 +57,16 @@ jobs:
           fi
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: No ZIP file found in repository"
+            echo "ERROR: Project ZIP not found"
             exit 1
           fi
 
-          echo "ZIP found: $ZIP"
-
           mkdir -p extracted
-          unzip -q "$ZIP" -d extracted
+          unzip -oq "$ZIP" -d extracted
 
-          echo "Extracted files:"
-          find extracted -maxdepth 3 -type f | head -n 100
+          echo "ZIP extracted successfully"
 
-      - name: Locate Android Project
+      - name: Locate Android and VPN Core
         id: locate
         shell: bash
         run: |
@@ -72,20 +75,58 @@ jobs:
           SETTINGS=$(find extracted -type f \
             \( -name settings.gradle \
             -o -name settings.gradle.kts \) \
-            -not -path '*/.gradle/*' | head -n 1)
+            | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle not found inside ZIP"
-            echo "The ZIP may not contain a complete Android project."
+            echo "ERROR: Android settings.gradle not found"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
 
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Android project found: $PROJECT_DIR"
+          MOBILE=$(find extracted -type f \
+            -path '*/core/mobile/mobile.go' | head -n 1)
 
-          ls -la "$PROJECT_DIR"
+          if [ -z "$MOBILE" ]; then
+            echo "ERROR: Spider VPN core/mobile/mobile.go not found"
+            exit 1
+          fi
+
+          CORE_DIR=$(dirname "$(dirname "$MOBILE")")
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "core_dir=$CORE_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "Android project: $PROJECT_DIR"
+          echo "VPN core: $CORE_DIR"
+
+      - name: Install Gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          gomobile version
+
+      - name: Build Spider VPN Core AAR
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16248370
+        working-directory: ${{ steps.locate.outputs.core_dir }}
+        run: |
+          set -e
+
+          go mod download
+          gomobile init
+
+          mkdir -p "${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}/app/libs"
+
+          gomobile bind \
+            -target=android \
+            -androidapi 24 \
+            -trimpath \
+            -ldflags "-s -w" \
+            -o "${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}/app/libs/core.aar" \
+            ./mobile
+
+          ls -lh "${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}/app/libs/core.aar"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -100,7 +141,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LTV-Pro-APK
-          path: extracted/**/build/outputs/apk/debug/*.apk
+          name: LTV-Pro-SpiderVPN-APK
+          path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
           retention-days: 14
